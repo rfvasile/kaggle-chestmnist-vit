@@ -3,7 +3,7 @@ import numpy as np
 import torch
 from torch import nn
 
-CFG_KEYS = {"hidden_size", "patch_size", "num_channels", "img_width", "img_height"}
+CFG_KEYS = {"hidden_size", "patch_size", "num_channels", "img_width", "img_height", "num_heads"}
 
 
 def softmax(X: torch.Tensor):
@@ -12,48 +12,52 @@ def softmax(X: torch.Tensor):
 
 
 class MSA(nn.Module):
-    def __init__(self, out_dim, in_dim, num_heads):
+    def __init__(self, dim, num_heads, dim_head=None):
         super().__init__()
-        self.W_k = torch.nn.Linear(in_dim, out_dim)
-        self.W_v = torch.nn.Linear(in_dim, out_dim)
-        self.W_q = torch.nn.Linear(in_dim, out_dim)
-        self.W_o = torch.nn.Linear(out_dim, out_dim)
+        # Note: out_dim and in_dim are always equal in a ViT
+        if dim_head is None:
+            assert dim % num_heads == 0
+            dim_head = dim // num_heads
+        inner_dim = num_heads * dim_head
+
+        self.W_k = torch.nn.Linear(dim, inner_dim)
+        self.W_v = torch.nn.Linear(dim, inner_dim)
+        self.W_q = torch.nn.Linear(dim, inner_dim)
+        self.W_o = torch.nn.Linear(inner_dim, dim)
 
         self.num_heads = num_heads
-        self.out_dim = out_dim
-        self.in_dim = in_dim
+        self.dim = dim
+        self.inner_dim = inner_dim
+        self.feats_per_head = dim_head
 
-        assert out_dim % num_heads == 0
-        self.feats_per_head = int(out_dim / num_heads)
-
-    def get_kvq(self, X):
+    def get_qkv(self, X):
         B, L, _ = X.shape
-        assert X.shape == (B, L, self.in_dim)
+        assert X.shape == (B, L, self.dim)
 
         K = self.W_k(X)
         Q = self.W_q(X)
         V = self.W_v(X)
-        assert K.shape == (B, L, self.out_dim)
+        assert K.shape == (B, L, self.inner_dim)
 
         return K, Q, V
 
-    def self_attention(self, K, Q, V):
-        B = Q.shape[0]
+    def self_attention(self, Q, K, V):
+        (B, L) = Q.shape[0], Q.shape[1]
 
         scores = torch.divide((Q @ K.mT), np.sqrt(K.shape[-1]))
-        assert scores.shape == (B, self.num_heads, self.L, self.L)
+        assert scores.shape == (B, self.num_heads, L, L)
 
         probs = softmax(scores)
 
         out = probs @ V
-        assert V.shape == (B, self.num_heads, self.L, self.feats_per_head)
-        assert out.shape == (B, self.num_heads, self.L, self.feats_per_head)
+        assert V.shape == (B, self.num_heads, L, self.feats_per_head)
+        assert out.shape == (B, self.num_heads, L, self.feats_per_head)
 
         return out
 
     def split_head(self, K: torch.Tensor):
         (B, L, _) = K.shape
-        assert K.shape == (B, L, self.out_dim)
+        assert K.shape == (B, L, self.inner_dim)
 
         out = K.swapaxes(-1, -2)
         out = out.reshape((B, self.num_heads, self.feats_per_head, L))
@@ -63,9 +67,9 @@ class MSA(nn.Module):
         return out
 
     def forward(self, batch):
-        B, self.L, E = batch.shape
-        assert (B, self.L, E) == (B, self.L, self.in_dim), (B, self.L, E, B, self.L, self.in_dim)
-        K, Q, V = self.get_kvq(batch)
+        B, L, E = batch.shape
+        assert (B, L, E) == (B, L, self.dim), (B, L, E, B, L, self.dim)
+        K, Q, V = self.get_qkv(batch)
 
         # Split into multiple heads
         K = self.split_head(K)
@@ -73,23 +77,38 @@ class MSA(nn.Module):
         Q = self.split_head(Q)
 
         # Calculate attention scores
-        attn_scores = self.self_attention(K, Q, V)
+        attn_out = self.self_attention(Q, K, V)
 
         # Convert to expected output
-        assert attn_scores.shape == (B, self.num_heads, self.L, self.feats_per_head)
-        attn_scores = attn_scores.swapaxes(1, 2)
-        out = attn_scores.reshape((B, self.L, self.out_dim))
+        assert attn_out.shape == (B, self.num_heads, L, self.feats_per_head)
+        attn_out = attn_out.swapaxes(1, 2)
+        out = attn_out.reshape((B, L, self.inner_dim))
 
         # This final projection learns relationships between head ouputs
         out = self.W_o(out)
         return out
 
 
-B, L, E = 2, 4, 9
+B, L, E = 2, 4, 32
 batch = torch.arange(B * L * E, dtype=torch.float)
 batch = batch.reshape((B, L, E))
-net = MSA(out_dim=32, in_dim=E, num_heads=8)
+net = MSA(dim=E, num_heads=8)
 net.forward(batch)
+
+
+class MLP(nn.Module):
+    def __init__(self, in_dim, hidden_dim, out_dim):
+        super().__init__()
+        self.fc1 = nn.Linear(in_dim, hidden_dim)
+        self.gelu = nn.GELU()
+        self.fc2 = nn.Linear(hidden_dim, out_dim)
+
+    def forward(self, batch):
+        out = self.fc1(batch)
+        out = self.gelu(out)
+        out = self.fc2(out)
+        return out
+
 
 # %%
 
@@ -104,11 +123,16 @@ class ViT(nn.Module):
         self.patch_dim = self.patch_size**2 * self.num_channels
         self.num_patches = int((cfg.img_width * cfg.img_height) / self.patch_size**2)
 
-        self.proj1 = nn.Linear(self.patch_dim, self.hidden_size)
+        self.patch_embed = nn.Linear(self.patch_dim, self.hidden_size)
         self.cls = nn.Parameter(torch.randn(1, 1, self.hidden_size))
         self.pos_embeds = nn.Parameter(torch.randn(1, (self.num_patches + 1), self.hidden_size))
 
-        self.msa = MSA(in_dim=self.patch_dim, out_dim=self.hidden_size)
+        self.attn = MSA(dim=self.hidden_size, num_heads=cfg.num_heads)
+        self.mlp = MLP(in_dim=self.hidden_size, hidden_dim=self.hidden_size * 4, out_dim=self.hidden_size)  # [TODO] ???
+        self.norm1 = nn.LayerNorm(self.hidden_size)
+        self.norm2 = nn.LayerNorm(self.hidden_size)
+        self.norm3 = nn.LayerNorm(self.hidden_size)
+        self.head = nn.Linear(self.hidden_size, len(cfg.labels))
 
     def generate_patches(self, batch: torch.Tensor):
         """Generate patches from the input batch. See https://arxiv.org/abs/2010.11929, section 3.1."""
@@ -130,14 +154,14 @@ class ViT(nn.Module):
 
         return patches.to(torch.float)
 
-    def forward(self, batch):
+    def embed(self, batch):
         B, _, _, _ = batch.shape
 
         # Generated patches (batch, num_patches, num_elements_per_patch)
         patches: torch.Tensor = self.generate_patches(batch)
         assert patches.shape == (B, self.num_patches, self.patch_dim)
 
-        embeddings = self.proj1(patches)
+        embeddings = self.patch_embed(patches)
         assert embeddings.shape == (B, self.num_patches, self.hidden_size)
 
         # Add class token
@@ -150,11 +174,41 @@ class ViT(nn.Module):
 
         return out
 
+    def forward(self, batch):
+        B, C, H, W = batch.shape
+        assert (B, C, H, W) == (B, self.num_channels, H, W), (B, C, H, W)
+
+        out = self.embed(batch)
+        assert out.shape == (B, self.num_patches + 1, self.hidden_size)
+
+        # LayerNorm and MSA
+        out_temp = self.norm1(out)
+        out_msa = self.attn(out_temp)
+        out = out + out_msa
+
+        # LayerNorm and MLP
+        out_temp = self.norm2(out)
+        out_mlp = self.mlp(out_temp)
+        out = out + out_mlp
+
+        # Sequence representation token
+        cls_out = self.norm3(out[:, 0, :])
+
+        # Apply classification head
+        cls_out = self.head(cls_out)
+        return cls_out
+
 
 if __name__ == "__main__":
     from types import SimpleNamespace
 
+    from configs.default_config import cfg
+
     img = torch.arange(2 * 3 * 64 * 64).reshape((2, 3, 64, 64))
-    ViT_model = ViT(SimpleNamespace(patch_size=8, num_channels=3, hidden_size=10, img_width=64, img_height=64))
+    ViT_model = ViT(
+        SimpleNamespace(
+            patch_size=8, num_channels=3, hidden_size=10, img_width=64, img_height=64, num_heads=2, labels=cfg.labels
+        )
+    )
     patches = ViT_model.forward(img)
     print(patches[0])
