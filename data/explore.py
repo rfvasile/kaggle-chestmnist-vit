@@ -25,24 +25,16 @@ def png_formats(cfg, split: str) -> pd.DataFrame:
     return pd.DataFrame(rows, columns=["width", "height", "mode"])
 
 
-def flat_chunks(imgs: np.ndarray, size: int = 8192):
-    """(n, H*W) slices of imgs, so float copies stay small."""
-    for start in range(0, len(imgs), size):
-        yield imgs[start : start + size].reshape(-1, imgs[0].size)
-
-
 def pixel_histogram(imgs: np.ndarray) -> np.ndarray:
     """Count of each gray level 0-255 over all pixels."""
-    return np.sum([np.bincount(c.ravel(), minlength=256) for c in flat_chunks(imgs)], axis=0)
+    return np.bincount(imgs.ravel(), minlength=256)
 
 
 def pixel_stats(imgs: np.ndarray) -> pd.DataFrame:
     """Per-image mean, std, min and max gray level, indexed like imgs."""
-    parts = []
-    for c in flat_chunks(imgs):
-        x = c.astype(np.float32)
-        parts.append(np.column_stack([x.mean(1), x.std(1), x.min(1), x.max(1)]))
-    return pd.DataFrame(np.concatenate(parts), columns=["mean", "std", "min", "max"])
+    axes = (1, 2)
+    stats = [imgs.mean(axes), imgs.std(axes), imgs.min(axes), imgs.max(axes)]
+    return pd.DataFrame(np.column_stack(stats), columns=["mean", "std", "min", "max"])
 
 
 def duplicates(splits: dict[str, np.ndarray]) -> pd.DataFrame:
@@ -114,6 +106,11 @@ def label_examples(df: pd.DataFrame, labels: list[str], n: int = 8, seed: int = 
 
 
 # Preparation
+def normalization_stats(imgs: np.ndarray) -> tuple[float, float]:
+    """Pixel mean and std in [0, 1] over all of imgs: cfg.pixel_mean and cfg.pixel_std."""
+    return float(imgs.mean() / 255), float(imgs.std() / 255)
+
+
 def fold_pixel_stats(dataset_cls, cfg, df: pd.DataFrame) -> pd.DataFrame:
     """Pixel mean and std in [0, 1] of each fold's training rows, as dataset_cls.pixel_stats computes them."""
     rows = {}
@@ -125,13 +122,12 @@ def fold_pixel_stats(dataset_cls, cfg, df: pd.DataFrame) -> pd.DataFrame:
 
 def mirror_preference(imgs: np.ndarray) -> float:
     """Share of images correlating more with the mean image than with its mirror; 0.5 if flips changed nothing."""
-    mean_img = np.sum([c.sum(0, dtype=np.float64) for c in flat_chunks(imgs)], axis=0) / len(imgs)
-    mirror_img = mean_img.reshape(imgs.shape[1:])[:, ::-1].ravel()
-    closer = []
-    for c in flat_chunks(imgs):
-        x = c - c.mean(1, keepdims=True)  # centred, so the dot product ranks like Pearson r
-        closer.append(x @ (mean_img - mean_img.mean()) > x @ (mirror_img - mirror_img.mean()))
-    return float(np.concatenate(closer).mean())
+    mean_img = imgs.mean(0)
+    mirror_img = mean_img[:, ::-1]
+    x = imgs.reshape(len(imgs), -1)
+    x = x - x.mean(1, keepdims=True)  # centred, so the dot product ranks like Pearson r
+    closer = x @ (mean_img - mean_img.mean()).ravel() > x @ (mirror_img - mirror_img.mean()).ravel()
+    return float(closer.mean())
 
 
 def augmentation_views(augment, imgs: np.ndarray, idx: np.ndarray, draws: int = 3, seed: int = 0):
@@ -261,8 +257,10 @@ def explore(cfg, out_dir: str = "output/eda") -> None:
     heading("Train vs test brightness and contrast")
     print(pd.concat(stats, names=["split"]).groupby("split")[["mean", "std"]].describe().T.round(2))
 
+    heading("Normalization")
+    mean, std = normalization_stats(imgs["train"])
+    print(f"train pixels in [0, 1]: mean {mean:.4f}, std {std:.4f}")
     if hasattr(dataset_cls, "pixel_stats"):
-        heading("Normalization")
         print(fold_pixel_stats(dataset_cls, cfg, train).round(4))
 
     heading("Flips")
