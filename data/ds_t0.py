@@ -1,12 +1,16 @@
-"""t0 dataset: the prepared numeric columns as one float tensor."""
+"""t0 dataset: each grayscale image as a (1, img_size, img_size) float tensor in [0, 1], augmented in training."""
 
 import numpy as np
 import pandas as pd
 import torch
 from torch.utils.data import Dataset, default_collate
+from torchvision.transforms import InterpolationMode, v2
 
 from data import prepare
-from data.prepare import ID_COL  # the runners read ds.ID_COL
+
+ID_COL = prepare.ID_COL  # the runners read ds.ID_COL
+
+CFG_KEYS = {"img_size", "augment", "aug_degrees", "aug_translate", "aug_scale", "aug_brightness", "aug_contrast"}
 
 
 def load(cfg, split: str = "train") -> pd.DataFrame:
@@ -14,26 +18,47 @@ def load(cfg, split: str = "train") -> pd.DataFrame:
     return prepare.load(cfg, split)
 
 
-def features(cfg, df: pd.DataFrame) -> np.ndarray:
-    """Numeric features; signed log1p evens scales without train statistics."""
-    x = df.drop(columns=[ID_COL, cfg.label, "fold"], errors="ignore").select_dtypes("number")
-    x = x.to_numpy(dtype=np.float32)
-    return np.nan_to_num(np.sign(x) * np.log1p(np.abs(x)))
+def augmentation(cfg) -> v2.Compose:
+    """Small shifts, rotations, zooms and exposure changes; add flips only where a mirror keeps the labels."""
+    return v2.Compose(
+        [
+            v2.RandomAffine(
+                degrees=cfg.aug_degrees,
+                translate=(cfg.aug_translate, cfg.aug_translate),
+                scale=tuple(cfg.aug_scale),
+                interpolation=InterpolationMode.BILINEAR,
+                fill=0,  # black borders
+            ),
+            v2.ColorJitter(brightness=cfg.aug_brightness, contrast=cfg.aug_contrast),
+        ]
+    )
 
 
 # Torch dataset
 class CustomDataset(Dataset):
     def __init__(self, df: pd.DataFrame, cfg, mode: str = "train"):
-        self.features = torch.from_numpy(features(cfg, df))
+        # Images: train and val rows index the train array, test rows the test array
+        self.images = prepare.images(cfg, "test" if mode == "test" else "train")
+        self.img_idx = df["img_idx"].to_numpy()
+        self.resize = v2.Resize((cfg.img_size, cfg.img_size), antialias=True)
+
+        # Targets: one 0/1 column per label; the test split has none
         self.labels = None
-        if cfg.label in df.columns:
-            self.labels = torch.tensor(df[cfg.label].to_numpy(), dtype=torch.float32)
+        if set(cfg.labels) <= set(df.columns):
+            self.labels = torch.tensor(df[cfg.labels].to_numpy(), dtype=torch.float32)
+
+        # Augment training batches only, so validation and test stay deterministic
+        self.transform = augmentation(cfg) if mode == "train" and cfg.augment else None
 
     def __len__(self):
-        return len(self.features)
+        return len(self.img_idx)
 
     def __getitem__(self, idx):
-        item = {"features": self.features[idx], "idx": torch.tensor(idx, dtype=torch.long)}
+        image = torch.from_numpy(np.array(self.images[self.img_idx[idx]]))[None]  # a copy of the memory-mapped row
+        image = self.resize(image).float() / 255
+        if self.transform is not None:
+            image = self.transform(image)
+        item = {"image": image, "idx": torch.tensor(idx, dtype=torch.long)}
         if self.labels is not None:
             item["target"] = self.labels[idx]
         return item
