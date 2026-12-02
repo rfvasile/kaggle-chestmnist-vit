@@ -13,6 +13,7 @@ bash -c "cd input/$COMP && unzip -o $COMP.zip && rm $COMP.zip"
 
 ``` shell
 uv run python train_nn.py -C cfg_t0 --epochs 1
+uv run python train_nn.py --resume output/cfg_t0/<run>  # a failed run: trains its unfinished folds
 uv run pytest -q
 ```
 

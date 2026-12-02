@@ -64,7 +64,19 @@ def scatter(parts: list[tuple[np.ndarray, dict]], n: int) -> dict:
 # Input; any other `--key value` overrides the config
 parser = ArgumentParser()
 parser.add_argument("-C", "--config", default="cfg_t0", help="config name under configs/")
+parser.add_argument("--resume", type=Path, help="run dir of a failed run: train only its unfinished folds")
 args, extra = parser.parse_known_args()
+
+# Resume: the failed run's config, overrides and seed
+resumed = None
+if args.resume:
+    resumed = json.loads((args.resume / "run.json").read_text())
+    if "cv" in resumed:
+        raise SystemExit(f"{args.resume} finished; nothing to resume")
+    if extra:
+        raise SystemExit(f"--resume reuses the run's own overrides; got {extra}")
+    args.config = resumed["config"]
+    extra = [token for k, v in resumed["overrides"].items() for token in (f"--{k}", format_override(v))]
 
 # Config (deepcopy: importlib caches the module)
 cfg = deepcopy(importlib.import_module(f"configs.{args.config}").cfg)
@@ -73,7 +85,9 @@ overrides = apply_overrides(cfg, extra)
 cfg.device = "cuda" if torch.cuda.is_available() else "cpu"
 
 # Seed; a fold reseeds with cfg.seed + fold, so it trains the same alone
-if cfg.seed == -1:
+if resumed:
+    cfg.seed = resumed["seed"]
+elif cfg.seed == -1:
     cfg.seed = int(np.random.randint(1_000_000))
 print(f"Config used: {args.config}  (seed {cfg.seed})")
 
@@ -96,12 +110,18 @@ calc_metric = importlib.import_module(cfg.metric).calc_metric
 # Run identity and tracking
 git = git_state()
 started = datetime.now(UTC)
-stamp = f"{started:%Y%m%d-%H%M%S}_{git['sha7']}{'-dirty' if git['dirty'] else ''}_seed{cfg.seed}"
-run_dir = Path(cfg.output_dir) / stamp
+if resumed:
+    run_dir, run_id = args.resume, resumed["run_id"]
+    stamp = run_dir.name
+    if git["describe"] != resumed["git"]:
+        print(f"warning: the run started from {resumed['git']}, it resumes from {git['describe']}")
+else:
+    stamp = f"{started:%Y%m%d-%H%M%S}_{git['sha7']}{'-dirty' if git['dirty'] else ''}_seed{cfg.seed}"
+    run_dir = Path(cfg.output_dir) / stamp
+    run_id = f"{cfg.name}/{stamp}"
 run_dir.mkdir(parents=True, exist_ok=True)
-run_id = f"{cfg.name}/{stamp}"
 
-# W&B
+# W&B; a resumed run continues its own
 run = wandb.init(
     project=cfg.wandb_project,
     name=stamp,
@@ -111,6 +131,7 @@ run = wandb.init(
     config={**vars(cfg), "git_sha": git["sha"], "git_dirty": git["dirty"], "overrides": overrides},
     settings=wandb.Settings(console="auto", save_code=True),
     reinit="return_previous",
+    **({"id": resumed["wandb"]["id"], "resume": "allow"} if resumed else {}),
 )
 # Code only: not .venv, data or older runs
 IGNORED_DIRS = {".venv", "output", "wandb", "datamount", "input"}
@@ -121,6 +142,19 @@ run.define_metric(name="*", step_metric="curr_step")
 print(f"Run id:  {run_id}")
 print(f"Run dir: {run_dir}")
 print(f"wandb:   {run.url}")
+
+# run.json now, so a failed run can resume; completed with cv at the end
+manifest = {
+    "run_id": run_id,
+    "config": args.config,
+    "overrides": overrides,
+    "seed": cfg.seed,
+    "git": resumed["git"] if resumed else git["describe"],
+    "notes": cfg.notes,
+    "wandb": {"id": run.id, "url": run.url, "project": cfg.wandb_project},
+    "folds": cfg.folds,
+}
+(run_dir / "run.json").write_text(json.dumps(manifest, indent=2, default=str))
 
 # %%
 # Data; OOF covers cfg.folds, but each fold trains on all the others
@@ -169,10 +203,33 @@ def track_best(best: dict, eval_model, val_data: dict, val_score: dict) -> None:
         best.update(score=score, val_data=val_data, state=state, step=cfg.curr_step)
 
 
-# Train each fold
+def collect(fold: int, done: dict) -> None:
+    """Add a finished fold's outputs to the run's."""
+    global test_sum
+    oof_parts.append((oof_df.index[oof_df["fold"] == fold].to_numpy(), done["val_data"]))
+    if done["test_data"] is not None:
+        if test_sum is None:
+            test_sum = {k: v.clone() for k, v in done["test_data"].items()}
+        else:
+            for k in test_sum:
+                if k != "idx":
+                    test_sum[k] += done["test_data"][k]
+    if done["best_eval"] is not None:
+        best_evals[fold] = done["best_eval"]
+    fold_seconds[fold] = done["seconds"]
+    cfg.curr_step = done["curr_step"]
+
+
+# Train each fold; a resumed run loads the folds it finished
 oof_parts, test_sum, fold_seconds, best_evals = [], None, {}, {}
 cfg.curr_step = 0
 for fold in cfg.folds:
+    fold_path = run_dir / f"fold{fold}_outputs.pt"
+    if resumed and fold_path.exists():
+        print(f"\n----- fold {fold}: finished, loaded -----")
+        collect(fold, torch.load(fold_path, weights_only=False))
+        continue
+
     # This fold's split and loaders
     print(f"\n----- fold {fold} -----")
     fold_t0 = time.time()
@@ -305,35 +362,32 @@ for fold in cfg.folds:
             track_best(best, eval_model, val_data, last_score)
 
     # The best evaluation's outputs and weights
+    best_eval = None
     if cfg.keep_best:
         val_data = best["val_data"]
         eval_model.load_state_dict(best["state"])
-        best_evals[fold] = {
-            "step": best["step"],
-            "score": best["score"],
-            "last_score": last_score[cfg.selection_metric],
-        }
-        print(
-            f"fold {fold}: best at step {best['step']} ({best['score']:.4f}); last {best_evals[fold]['last_score']:.4f}"
-        )
+        best_eval = {"step": best["step"], "score": best["score"], "last_score": last_score[cfg.selection_metric]}
+        print(f"fold {fold}: best at step {best['step']} ({best['score']:.4f}); last {best_eval['last_score']:.4f}")
 
     # Fold outputs, from the SWA model when enabled
-    oof_parts.append((val_df.index.to_numpy(), val_data))
+    test_data = None
     if test_dataloader is not None:
         test_data, _ = predict(
             eval_model, test_dataloader, batch_to_device, cfg.device, cfg.mixed_precision, cfg.amp_dtype
         )
-        if test_sum is None:
-            test_sum = test_data
-        else:
-            for k in test_sum:
-                if k != "idx":
-                    test_sum[k] += test_data[k]
 
-    # Checkpoint
+    # Checkpoint, then the outputs file that marks the fold finished
     if cfg.save_checkpoint:
         torch.save({"model": eval_model.state_dict()}, run_dir / f"fold{fold}.pth")
-    fold_seconds[fold] = round(time.time() - fold_t0, 1)
+    done = {
+        "val_data": val_data,
+        "test_data": test_data,
+        "best_eval": best_eval,
+        "seconds": round(time.time() - fold_t0, 1),
+        "curr_step": cfg.curr_step,
+    }
+    torch.save(done, fold_path)
+    collect(fold, done)
 
     # Free GPU memory
     del model, eval_model, swa_model, optimizer, scheduler, scaler, train_dataloader, val_dataloader
@@ -394,23 +448,18 @@ run.summary.update(
 )
 run.log({"sweep": wandb.Table(dataframe=results_df)})
 
-# run.json
-manifest = {
-    "run_id": run_id,
-    "config": args.config,
-    "overrides": overrides,
-    "notes": cfg.notes,
-    "wandb": {"id": run.id, "url": run.url, "project": cfg.wandb_project},
-    "best_params": best_params,
-    "cv": cv,
-    "fold_scores": fold_scores,
-    **({"best_evals": best_evals} if cfg.keep_best else {}),
-    "folds": cfg.folds,
-    "fit_seconds": fit_seconds,
-    "fold_seconds": fold_seconds,
-}
-with open(run_dir / "run.json", "w") as f:
-    json.dump(manifest, f, indent=2, default=str)
+# run.json, complete
+manifest.update(
+    {
+        "best_params": best_params,
+        "cv": cv,
+        "fold_scores": fold_scores,
+        **({"best_evals": best_evals} if cfg.keep_best else {}),
+        "fit_seconds": fit_seconds,
+        "fold_seconds": fold_seconds,
+    }
+)
+(run_dir / "run.json").write_text(json.dumps(manifest, indent=2, default=str))
 
 run.finish()
 
