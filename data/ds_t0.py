@@ -1,4 +1,4 @@
-"""t0 dataset: each grayscale image as a (1, img_size, img_size) float tensor in [0, 1], augmented in training."""
+"""t0 dataset: each grayscale image as a (1, img_size, img_size) float tensor, augmented in training, then standardized."""
 
 import numpy as np
 import pandas as pd
@@ -10,7 +10,17 @@ from data import prepare
 
 ID_COL = prepare.ID_COL  # the runners read ds.ID_COL
 
-CFG_KEYS = {"img_size", "augment", "aug_degrees", "aug_translate", "aug_scale", "aug_brightness", "aug_contrast"}
+CFG_KEYS = {
+    "img_size",
+    "pixel_mean",
+    "pixel_std",
+    "augment",
+    "aug_degrees",
+    "aug_translate",
+    "aug_scale",
+    "aug_brightness",
+    "aug_contrast",
+}
 
 
 def load(cfg, split: str = "train") -> pd.DataFrame:
@@ -49,15 +59,19 @@ class CustomDataset(Dataset):
 
         # Augment training batches only, so validation and test stay deterministic
         self.transform = augmentation(cfg) if mode == "train" and cfg.augment else None
+        self.normalize = v2.Normalize(mean=[cfg.pixel_mean], std=[cfg.pixel_std])
 
     def __len__(self):
         return len(self.img_idx)
 
     def __getitem__(self, idx):
         image = torch.from_numpy(np.array(self.images[self.img_idx[idx]]))[None]  # a copy of the memory-mapped row
+
+        # Pixels in [0, 1] -> jitter with implicit clamp -> normalize
         image = self.resize(image).float() / 255
         if self.transform is not None:
             image = self.transform(image)
+        image = self.normalize(image)
         item = {"image": image, "idx": torch.tensor(idx, dtype=torch.long)}
         if self.labels is not None:
             item["target"] = self.labels[idx]

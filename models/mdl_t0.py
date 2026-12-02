@@ -41,6 +41,23 @@ class Net(nn.Module):
 
         self.head = nn.Linear(self.hidden, len(cfg.labels))
         self.loss_fn = nn.BCEWithLogitsLoss()
+        self.init_weights()
+
+    def init_weights(self):
+        """As the paper's code: Xavier-uniform linears with zero biases, then a zero head."""
+        for m in self.modules():
+            if isinstance(m, nn.Linear):
+                nn.init.xavier_uniform_(m.weight)
+                nn.init.zeros_(m.bias)
+        nn.init.zeros_(self.head.weight)
+
+    def optimizer_groups(self, cfg) -> list[dict]:
+        """Weight decay on weight matrices only: not on biases, norms, cls or pos_embeds."""
+        decay, no_decay = [], []
+        for name, p in self.named_parameters():
+            if p.requires_grad:
+                (no_decay if p.ndim < 2 or name in {"cls", "pos_embeds"} else decay).append(p)
+        return [{"params": decay, "weight_decay": cfg.weight_decay}, {"params": no_decay, "weight_decay": 0.0}]
 
     def generate_patches(self, batch: torch.Tensor):
         """Generate patches from the input batch. See https://arxiv.org/abs/2010.11929, section 3.1."""
