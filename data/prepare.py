@@ -40,15 +40,17 @@ def build(cfg) -> None:
     """Raw CSVs and PNGs -> image arrays, plus folds for cfg.fold_seed. Each a no-op once built, unless cfg.rebuild."""
     fold_dir, image_dir = data_dirs(cfg)
     raw = Path(cfg.raw_dir)
+    build_images = cfg.rebuild or not (image_dir / "test.parquet").exists()
+    build_folds = cfg.rebuild or not (fold_dir / "train.parquet").exists()
 
-    # Download competition data if not present
-    if not raw.exists():
+    # Download competition data if not present and something needs building
+    if (build_images or build_folds) and not raw.exists():
         api = KaggleApi()
         api.authenticate()
         api.competition_download_files(cfg.competition, path=cfg.raw_dir, unzip=True)
 
     # Images and test ids, shared by every fold seed; img_idx is a row's index into its .npy
-    if cfg.rebuild or not (image_dir / "test.parquet").exists():
+    if build_images:
         image_dir.mkdir(parents=True, exist_ok=True)
         train_ids = pd.read_csv(raw / "train_labels.csv")[ID_COL]
         test = pd.read_csv(raw / "sample_submission.csv")[[ID_COL]]
@@ -60,7 +62,7 @@ def build(cfg) -> None:
         print(f"images already built at {image_dir}")
 
     # Folds for this seed
-    if cfg.rebuild or not (fold_dir / "train.parquet").exists():
+    if build_folds:
         fold_dir.mkdir(parents=True, exist_ok=True)
         train = pd.read_csv(raw / "train_labels.csv")
         train = assign_folds(cfg, train.assign(img_idx=np.arange(len(train))))

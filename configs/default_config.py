@@ -10,7 +10,7 @@ cfg = SimpleNamespace()
 cfg.dataset = None
 cfg.post_process_pipeline = None
 cfg.metric = None
-cfg.model = None  # None runs under train_gluon.py
+cfg.model = None
 
 # Data
 cfg.competition = COMPETITION
@@ -34,21 +34,10 @@ cfg.labels = [
 ]
 cfg.n_folds = 5
 cfg.rebuild = False
+cfg.subset = None  # a CSV of id and split: train_nn.py and infer_nn.py keep only those rows
 
 # Split seed, apart from cfg.seed so seeds share a split
 cfg.fold_seed = 3
-
-# AutoGluon (train_gluon.py)
-cfg.problem_type = "binary"
-cfg.eval_metric = "log_loss"
-cfg.positive_class = 1  # None: predict(), not predict_proba()
-cfg.presets = "medium"
-cfg.hyperparameters = None
-cfg.time_limit = None
-cfg.ignored_columns = []
-cfg.num_gpus = 0
-cfg.refit_full = False
-cfg.row_id_cols = []
 
 # Torch (train_nn.py)
 cfg.folds = [0, 1, 2, 3, 4]
@@ -82,5 +71,4 @@ cfg.name = None
 cfg.output_dir = None
 cfg.seed = 3  # -1: random, recorded
 cfg.selection_metric = "auc"  # a calc_metric key
-cfg.keep_predictor = False
 cfg.test = True

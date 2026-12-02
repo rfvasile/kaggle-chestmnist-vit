@@ -6,6 +6,8 @@ import subprocess
 from copy import deepcopy
 from pathlib import Path
 
+import pandas as pd
+
 
 def git_state(required: bool = True) -> dict:
     """Commit and dirty flag; "nogit" outside a repository unless `required`."""
@@ -27,6 +29,17 @@ def git_state(required: bool = True) -> dict:
         "dirty": bool(git("status", "--porcelain")),
         "describe": git("describe", "--always", "--dirty"),
     }
+
+
+def subset(cfg, df, split: str, id_col: str | None):
+    """df's rows whose id cfg.subset lists for split; all of df while cfg.subset is None."""
+    if cfg.subset is None:
+        return df
+    if id_col is None:
+        raise SystemExit("cfg.subset needs the dataset module's ID_COL")
+    ids = pd.read_csv(cfg.subset, dtype=str)
+    keep = ids.loc[ids["split"] == split, id_col]
+    return df[df[id_col].astype(str).isin(keep)].reset_index(drop=True)
 
 
 def load_run_config(run_dir):

@@ -14,4 +14,4 @@ jobs:
           enable-cache: true
       - run: uv sync --locked
       - run: uvx ruff check .
-      - run: uv run pytest -q
+      - run: uv run pytest -q || [ $? -eq 5 ] # 5: no tests yet

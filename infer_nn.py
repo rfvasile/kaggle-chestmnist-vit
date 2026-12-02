@@ -9,7 +9,7 @@ from pathlib import Path
 import torch
 from torch.utils.data import DataLoader
 
-from experiment import apply_overrides, load_run_config
+from experiment import apply_overrides, load_run_config, subset
 from utils import predict
 
 # Input
@@ -31,7 +31,7 @@ pp = importlib.import_module(cfg.post_process_pipeline)
 id_col = getattr(ds, "ID_COL", None)
 
 # Data
-test_df = ds.load(cfg, "test")
+test_df = subset(cfg, ds.load(cfg, "test"), "test", id_col)
 test_dataset = ds.CustomDataset(test_df, cfg=cfg, mode="test")
 loader = DataLoader(
     test_dataset,

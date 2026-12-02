@@ -3,14 +3,15 @@ name = "kaggle-chestmnist-vit"
 version = "0.1.0"
 requires-python = "==3.12.*"
 dependencies = [
-    "autogluon-tabular[tabarena]==1.6.1",
     "iterative-stratification",
     "kaggle>=2.2.2",
     "kagglehub>=1.0.1",
     "matplotlib",
     "numpy",
     "pandas",
+    "pillow",
     "plotly",
+    "pyarrow",
     "scikit-learn",
     "torch",
     "torchvision",

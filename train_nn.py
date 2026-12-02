@@ -24,7 +24,7 @@ from tqdm import tqdm
 from transformers import get_cosine_schedule_with_warmup, get_linear_schedule_with_warmup
 
 import wandb
-from experiment import apply_overrides, check_config_keys, format_override, git_state, to_python
+from experiment import apply_overrides, check_config_keys, format_override, git_state, subset, to_python
 from utils import calc_grad_norm, predict, set_seed
 
 SCHEDULES = {"linear": get_linear_schedule_with_warmup, "cosine": get_cosine_schedule_with_warmup}
@@ -124,11 +124,11 @@ print(f"wandb:   {run.url}")
 
 # %%
 # Data; OOF covers cfg.folds, but each fold trains on all the others
-df = ds.load(cfg, "train")
+df = subset(cfg, ds.load(cfg, "train"), "train", id_col)
 oof_df = df[df["fold"].isin(cfg.folds)].reset_index(drop=True)
 
 # Test loader, shared by every fold
-test_df = ds.load(cfg, "test") if cfg.test else None
+test_df = subset(cfg, ds.load(cfg, "test"), "test", id_col) if cfg.test else None
 test_dataloader = None
 if cfg.test:
     test_dataloader = DataLoader(
