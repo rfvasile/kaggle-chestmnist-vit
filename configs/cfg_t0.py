@@ -1,4 +1,4 @@
-"""t0: an MLP on b1's numeric columns."""
+"""t0: a ViT on the grayscale images, one logit per label."""
 
 import os
 from copy import deepcopy
@@ -16,6 +16,17 @@ cfg.dataset = "data.ds_t0"
 cfg.model = "models.mdl_t0"
 cfg.post_process_pipeline = "postprocess.pp_t0"
 cfg.metric = "metrics.metric_b1"
+
+# Images
+cfg.img_size = 64  # native size: no resizing
+
+# Augmentation (training only)
+cfg.augment = False
+cfg.aug_degrees = 5.0
+cfg.aug_translate = 0.05  # share of the image side
+cfg.aug_scale = [0.95, 1.05]
+cfg.aug_brightness = 0.1
+cfg.aug_contrast = 0.1
 
 # Model
 cfg.hidden = 256
