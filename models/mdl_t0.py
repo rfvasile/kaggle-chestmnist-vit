@@ -3,28 +3,20 @@ import numpy as np
 import torch
 from torch import nn
 
-CFG_KEYS = {
-    "hidden",
-    "patch_size",
-    "num_channels",
-    "img_width",
-    "img_height",
-    "num_heads",
-    "depth",
-    "dropout",
-    "mlp_ratio",
-}
+CFG_KEYS = {"hidden", "patch_size", "num_heads", "depth", "dropout", "mlp_ratio"}
 
 
 class Net(nn.Module):
-    def __init__(self, cfg):
+    """A ViT: one logit per label, BCE loss when the batch has "target"."""
+
+    def __init__(self, dataset, cfg, mode="train"):
         super().__init__()
         self.patch_size = cfg.patch_size
         self.hidden = cfg.hidden
-        self.num_channels = cfg.num_channels
+        self.num_channels, img_height, img_width = dataset[0]["image"].shape
 
         self.patch_dim = self.patch_size**2 * self.num_channels
-        self.num_patches = int((cfg.img_width * cfg.img_height) / self.patch_size**2)
+        self.num_patches = int((img_width * img_height) / self.patch_size**2)
 
         self.patch_embed = nn.Linear(self.patch_dim, self.hidden)
 
@@ -48,6 +40,7 @@ class Net(nn.Module):
         self.dropout = nn.Dropout(p=cfg.dropout)
 
         self.head = nn.Linear(self.hidden, len(cfg.labels))
+        self.loss_fn = nn.BCEWithLogitsLoss()
 
     def generate_patches(self, batch: torch.Tensor):
         """Generate patches from the input batch. See https://arxiv.org/abs/2010.11929, section 3.1."""
@@ -92,10 +85,11 @@ class Net(nn.Module):
         return out
 
     def forward(self, batch):
-        B, C, H, W = batch.shape
-        assert (B, C, H, W) == (B, self.num_channels, H, W), (B, C, H, W)
+        images = batch["image"]
+        B, C, H, W = images.shape
+        assert C == self.num_channels, (B, C, H, W)
 
-        out = self.embed(batch)
+        out = self.embed(images)
         assert out.shape == (B, self.num_patches + 1, self.hidden)
 
         # Pass through the encoder
@@ -104,9 +98,12 @@ class Net(nn.Module):
         # Sequence representation token
         cls_out = self.norm(out[:, 0, :])
 
-        # Apply classification head
-        cls_out = self.head(cls_out)
-        return cls_out
+        # Logits; loss when labelled
+        logits = self.head(cls_out).float()
+        out = {"logits": logits}
+        if "target" in batch:
+            out["loss"] = self.loss_fn(logits, batch["target"])
+        return out
 
 
 class EncoderBlock(nn.Module):
@@ -238,23 +235,8 @@ class MLP(nn.Module):
 
 
 if __name__ == "__main__":
-    from types import SimpleNamespace
-
     from configs.cfg_t0 import cfg
 
-    img = torch.arange(2 * 3 * 64 * 64, dtype=torch.float).reshape((2, 3, 64, 64))
-    ViT_model = Net(
-        SimpleNamespace(
-            patch_size=8,
-            num_channels=3,
-            hidden=cfg.hidden,
-            img_width=64,
-            img_height=64,
-            num_heads=2,
-            labels=cfg.labels,
-            depth=3,
-            dropout=0.1,
-        )
-    )
-    patches = ViT_model.forward(img)
-    print(patches[0])
+    images = torch.rand((2, 1, cfg.img_size, cfg.img_size))
+    net = Net([{"image": images[0]}], cfg)
+    print(net({"image": images})["logits"].shape)

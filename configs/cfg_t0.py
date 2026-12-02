@@ -31,7 +31,10 @@ cfg.aug_contrast = 0.1
 # Model
 cfg.hidden = 256
 cfg.dropout = 0.1
-cfg.patch_size = 4  # must divide 28: 2, 4, 7 or 14
+cfg.patch_size = 4  # must divide img_size
+cfg.depth = 6
+cfg.num_heads = 8  # must divide hidden
+cfg.mlp_ratio = 4
 
 # Training
 cfg.epochs = 10
