@@ -31,7 +31,7 @@ cfg.aug_brightness = 0.1
 cfg.aug_contrast = 0.1
 
 # Model
-cfg.hidden = 256
+cfg.hidden_dim = 256
 cfg.dropout = 0.1
 cfg.patch_size = 4  # must divide img_size
 cfg.depth = 6

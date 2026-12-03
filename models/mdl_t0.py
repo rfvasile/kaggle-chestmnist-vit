@@ -3,7 +3,7 @@ import numpy as np
 import torch
 from torch import nn
 
-CFG_KEYS = {"hidden", "patch_size", "num_heads", "depth", "dropout", "mlp_ratio"}
+CFG_KEYS = {"hidden_dim", "patch_size", "num_heads", "depth", "dropout", "mlp_ratio"}
 
 
 class Net(nn.Module):
@@ -12,17 +12,17 @@ class Net(nn.Module):
     def __init__(self, dataset, cfg, mode="train"):
         super().__init__()
         self.patch_size = cfg.patch_size
-        self.hidden = cfg.hidden
+        self.hidden_dim = cfg.hidden_dim
         self.num_channels, img_height, img_width = dataset[0]["image"].shape
 
         self.patch_dim = self.patch_size**2 * self.num_channels
         self.num_patches = int((img_width * img_height) / self.patch_size**2)
 
-        self.patch_embed = nn.Linear(self.patch_dim, self.hidden)
+        self.patch_embed = nn.Linear(self.patch_dim, self.hidden_dim)
 
         # randn has std 1, timm uses trunc_normal_(std=0.02)
-        cls_token = torch.zeros(1, 1, self.hidden)
-        pos_embeds = torch.zeros(1, self.num_patches + 1, self.hidden)
+        cls_token = torch.zeros(1, 1, self.hidden_dim)
+        pos_embeds = torch.zeros(1, self.num_patches + 1, self.hidden_dim)
 
         nn.init.trunc_normal_(cls_token, std=0.02)
         nn.init.trunc_normal_(pos_embeds, std=0.02)
@@ -32,14 +32,14 @@ class Net(nn.Module):
 
         self.encoder = nn.Sequential(
             *[
-                EncoderBlock(cfg.dropout, hidden=self.hidden, num_heads=cfg.num_heads, mlp_ratio=cfg.mlp_ratio)
+                EncoderBlock(cfg.dropout, hidden=self.hidden_dim, num_heads=cfg.num_heads, mlp_ratio=cfg.mlp_ratio)
                 for _ in range(cfg.depth)
             ]
         )
-        self.norm = nn.LayerNorm(self.hidden)
+        self.norm = nn.LayerNorm(self.hidden_dim)
         self.dropout = nn.Dropout(p=cfg.dropout)
 
-        self.head = nn.Linear(self.hidden, len(cfg.labels))
+        self.head = nn.Linear(self.hidden_dim, len(cfg.labels))
         self.loss_fn = nn.BCEWithLogitsLoss()
         self.init_weights()
 
@@ -88,12 +88,12 @@ class Net(nn.Module):
         assert patches.shape == (B, self.num_patches, self.patch_dim)
 
         embeddings = self.patch_embed(patches)
-        assert embeddings.shape == (B, self.num_patches, self.hidden)
+        assert embeddings.shape == (B, self.num_patches, self.hidden_dim)
 
         # Add class token
-        cls_tokens = self.cls.expand((B, 1, self.hidden))
+        cls_tokens = self.cls.expand((B, 1, self.hidden_dim))
         embeddings = torch.cat((cls_tokens, embeddings), dim=1)
-        assert embeddings.shape == (B, self.num_patches + 1, self.hidden)
+        assert embeddings.shape == (B, self.num_patches + 1, self.hidden_dim)
 
         # Add positional embeddings
         out = embeddings + self.pos_embeds
@@ -107,7 +107,7 @@ class Net(nn.Module):
         assert C == self.num_channels, (B, C, H, W)
 
         out = self.embed(images)
-        assert out.shape == (B, self.num_patches + 1, self.hidden)
+        assert out.shape == (B, self.num_patches + 1, self.hidden_dim)
 
         # Pass through the encoder
         out = self.encoder(out)
