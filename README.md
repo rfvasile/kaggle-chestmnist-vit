@@ -29,22 +29,24 @@ uv run kaggle competitions download -c $COMP -p input/$COMP
 bash -c "cd input/$COMP && unzip -o $COMP.zip && rm $COMP.zip"
 ```
 
-## Run ##
+## Pipeline ##
 
 ``` shell
-uv run python train_nn.py -C cfg_t0 --seed 5  # 5 folds, fixed seed
-```
+# Data preparation: image arrays and folds into datamount/ (training also builds them)
+uv run python -m data.prepare
 
-Final model: three seeds of `cfg_t0`, then their averaged logits.
+# EDA
+uv run python -m data.explore
 
-``` shell
+# Training with different architectures: hand-written ViT (t0), torchvision ViT (t1)
+uv run python train_nn.py -C cfg_t0 --seed 5  # single seed, 5 folds, so 5 models total
+uv run python train_nn.py -C cfg_t1 --seed 5
+
+# Final model: total of 15 models (3 seeds x 5 folds), logits averaged
 for s in 3 4 5; do uv run python train_nn.py -C cfg_t0 --seed $s; done
 uv run python -m scripts.blend -C cfg_t0 --name t0 --keys logits --runs output/cfg_t0/*_seed{3,4,5}
-```
 
-## Submit ##
-
-``` shell
+# Submit and get scores
 uv run kaggle competitions submit -c $COMP -f output/blend_t0/<stamp>/submission.csv -m "blend_t0 <stamp>"
-uv run kaggle competitions submissions -c $COMP  # scores
+uv run kaggle competitions submissions -c $COMP
 ```
