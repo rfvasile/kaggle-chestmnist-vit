@@ -20,8 +20,6 @@ datamount/*
 models/*
 !models/.gitkeep
 !models/*.py
-weights/*
-!weights/.gitkeep
 wandb/*
 !wandb/.gitkeep
 *_nb.py
